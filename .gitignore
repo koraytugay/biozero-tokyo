@@ -1,0 +1,11 @@
+# Only the lock screen, the tools and the encrypted vault may be committed.
+/*
+!/.gitignore
+!/CLAUDE.md
+!/index.html
+!/tutorial.html
+!/lock.js
+!/crypto.js
+!/vault.mjs
+!/vault/
+.DS_Store

@@ -1,12 +1,15 @@
 #!/usr/bin/env node
 // node vault.mjs unlock   ask for the password, decrypt vault/ into src/
-// node vault.mjs save     ask for the password, encrypt changes in src/ into vault/
-// node vault.mjs lock     save, check every file, then delete src/
+// node vault.mjs save     encrypt changes in src/ into vault/
+// node vault.mjs lock     save, check every file, then delete src/ and forget the key
 // The password is typed into a macOS window. It is never printed, stored or passed as an argument.
+// unlock always asks. It keeps the key (not the password) in a private temporary file outside the project,
+// so save and lock do not ask again until the project is locked.
 // (--stdin reads it from standard input instead, for tests.)
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { SALT, deriveKey, open, random, seal } from './crypto.js';
 
@@ -14,6 +17,7 @@ const root = import.meta.dirname, SRC = path.join(root, 'src'), VAULT = path.joi
 const cmd = process.argv[2], stdin = process.argv.includes('--stdin');
 const die = msg => { console.error(msg); process.exit(1); };
 const sha = b => createHash('sha256').update(b).digest('hex');
+const SESSION = path.join(os.tmpdir(), `biozero-tokyo-${sha(root).slice(0, 12)}.json`);
 const vaultFile = id => new Uint8Array(fs.readFileSync(path.join(VAULT, id)));
 
 function askPassword(message) {
@@ -25,18 +29,37 @@ function askPassword(message) {
   try { return execFileSync('osascript', ['-e', script, message], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\n$/, ''); } catch { die('No password entered. Nothing was changed.'); }
 }
 
-async function login() { // returns the password, the key and the list of files
+// The leak check needs to recognise the password without knowing it: its length and 4 bytes of a keyed hash are enough.
+const mark = (raw, bytes) => createHmac('sha256', raw).update(bytes).digest('hex').slice(0, 8);
+async function remember(password, key) {
+  const raw = Buffer.from(await crypto.subtle.exportKey('raw', key)), pw = Buffer.from(password);
+  fs.rmSync(SESSION, { force: true });
+  fs.writeFileSync(SESSION, JSON.stringify({ key: raw.toString('base64'), size: pw.length, mark: mark(raw, pw) }), { mode: 0o600, flag: 'wx' });
+}
+async function resume() { // the key from this session's unlock, if it still fits the vault
+  try {
+    const s = JSON.parse(fs.readFileSync(SESSION, 'utf8')), raw = Buffer.from(s.key, 'base64'), m = new Uint8Array(fs.readFileSync(MANIFEST));
+    const key = await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']);
+    const files = JSON.parse(new TextDecoder().decode(await open(key, 'manifest', m.subarray(SALT))));
+    const leaks = data => { for (let i = 0; i + s.size <= data.length; i++) if (mark(raw, data.subarray(i, i + s.size)) === s.mark) return true; return false; };
+    return { salt: m.slice(0, SALT), key, files, leaks };
+  } catch { return null; }
+}
+
+async function login() { // asks; returns the key, the list of files and the leak check
   if (!fs.existsSync(MANIFEST)) {
     const password = askPassword('Choose a password for the new vault:');
     if (!password || (!stdin && askPassword('Type it again:') !== password)) die('The passwords are empty or do not match.');
     const salt = random(SALT);
-    return { password, salt, key: await deriveKey(password, salt), files: {} };
+    const key = await deriveKey(password, salt, true); await remember(password, key);
+    return { salt, key, files: {}, leaks: data => data.includes(password) };
   }
   const m = new Uint8Array(fs.readFileSync(MANIFEST)), salt = m.slice(0, SALT);
   for (let i = 0; i < (stdin ? 1 : 3); i++) {
-    const password = askPassword(i ? 'Wrong password. Try again:' : 'Password to unlock the project:'), key = await deriveKey(password, salt);
+    const password = askPassword(i ? 'Wrong password. Try again:' : 'Password to unlock the project:'), key = await deriveKey(password, salt, true);
     let list; try { list = await open(key, 'manifest', m.subarray(SALT)); } catch { continue; }
-    return { password, salt, key, files: JSON.parse(new TextDecoder().decode(list)) };
+    await remember(password, key);
+    return { salt, key, files: JSON.parse(new TextDecoder().decode(list)), leaks: data => data.includes(password) };
   }
   die('Wrong password.');
 }
@@ -62,9 +85,9 @@ async function unlock() {
 
 async function save() {
   if (!fs.existsSync(SRC)) die('src/ is not unlocked.');
-  const v = await login(), next = {}; let changed = 0;
+  const v = await resume() || await login(), next = {}; let changed = 0;
   for (const f of fs.readdirSync(root, { withFileTypes: true })) { // these are public, so the password must not be in them
-    if (f.isFile() && fs.readFileSync(path.join(root, f.name)).includes(v.password)) die(`STOP: ${f.name} contains the password. Remove it first. Nothing was saved.`);
+    if (f.isFile() && v.leaks(fs.readFileSync(path.join(root, f.name)))) die(`STOP: ${f.name} contains the password. Remove it first. Nothing was saved.`);
   }
   fs.mkdirSync(VAULT, { recursive: true });
   for (const p of sources()) {
@@ -85,7 +108,7 @@ async function save() {
 async function lock() {
   const v = await save();
   for (const p of sources()) if (!v.files[p] || sha(await readFile(v, p)) !== sha(fs.readFileSync(path.join(SRC, p)))) die(`${p} does not match the vault. src/ was kept.`);
-  fs.rmSync(SRC, { recursive: true });
+  fs.rmSync(SRC, { recursive: true }); fs.rmSync(SESSION, { force: true });
   console.log('Every file checked. src/ deleted; the project is locked.');
 }
 

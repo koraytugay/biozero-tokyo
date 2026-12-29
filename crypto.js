@@ -5,9 +5,9 @@ const enc = new TextEncoder(), IV = 12;
 export const SALT = 16;
 export const random = n => crypto.getRandomValues(new Uint8Array(n));
 
-export async function deriveKey(password, salt) {
+export async function deriveKey(password, salt, extractable = false) {
   const raw = await crypto.subtle.importKey('raw', enc.encode(password.normalize('NFC')), 'PBKDF2', false, ['deriveKey']);
-  return crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: 2_000_000 }, raw, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  return crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: 2_000_000 }, raw, { name: 'AES-GCM', length: 256 }, extractable, ['encrypt', 'decrypt']);
 }
 export async function seal(key, name, data) {
   const iv = random(IV), body = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: enc.encode(name) }, key, data));

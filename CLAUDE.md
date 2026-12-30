@@ -4,7 +4,14 @@ The whole project is encrypted in `vault/`. Only the lock screen and the vault t
 
 ## At the start of every session, before any other work
 
-Run `node vault.mjs unlock` (use a 10-minute timeout). It opens a password window on the user's screen; tell them to look for it. Run it every session, even if `src/` already exists. If it fails or is cancelled, stop and do not work on the project.
+The user works on several computers, so both the local commits and an existing `src/` may be out of date. `unlock` does not replace an existing `src/`. So, in this order:
+
+1. Run `git pull --ff-only`.
+2. If `src/` exists, move it to a new temporary folder outside the repository (`mktemp -d`). Never build on it.
+3. Run `node vault.mjs unlock`, as described below. It now writes a fresh `src/`.
+4. If you moved an old `src/`, compare it with the new one. If it may hold unsaved work, ask the user before dropping it. Then delete the old copy.
+
+Run `node vault.mjs unlock` (use a 10-minute timeout). It opens a password window on the user's screen; tell them to look for it. Run it every session, and only once: do not make the user type the password again. If it fails or is cancelled, stop and do not work on the project.
 
 Never ask for the password in chat. The user types it into the window.
 
